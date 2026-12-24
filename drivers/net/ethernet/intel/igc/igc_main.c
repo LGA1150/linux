@@ -3,6 +3,7 @@
 
 #include <linux/module.h>
 #include <linux/types.h>
+#include <linux/if_pppox.h>
 #include <linux/if_vlan.h>
 #include <linux/tcp.h>
 #include <linux/udp.h>
@@ -1445,6 +1446,20 @@ dma_error:
 	return -1;
 }
 
+static unsigned int igc_tx_mac_len(const struct sk_buff *skb)
+{
+	unsigned int len = skb_network_offset(skb);
+
+	/* Include the PPPoE session and PPP protocol headers in MACLEN so
+	 * the controller updates the IP header that follows them.
+	 */
+	if ((skb_shinfo(skb)->gso_type & SKB_GSO_PPPOE) &&
+	    vlan_get_protocol(skb) == htons(ETH_P_PPP_SES))
+		len += PPPOE_SES_HLEN;
+
+	return len;
+}
+
 static int igc_tso(struct igc_ring *tx_ring,
 		   struct igc_tx_buffer *first,
 		   __le32 launch_time, bool first_flag,
@@ -1475,7 +1490,7 @@ static int igc_tso(struct igc_ring *tx_ring,
 	if (err < 0)
 		return err;
 
-	ip.hdr = skb_network_header(skb);
+	ip.hdr = skb->data + igc_tx_mac_len(skb);
 	l4.hdr = skb_checksum_start(skb);
 
 	/* ADV DTYP TUCMD MKRLOC/ISCSIHEDLEN */
@@ -5540,7 +5555,7 @@ igc_features_check(struct sk_buff *skb, struct net_device *dev,
 	unsigned int network_hdr_len, mac_hdr_len;
 
 	/* Make certain the headers can be described by a context descriptor */
-	mac_hdr_len = skb_network_offset(skb);
+	mac_hdr_len = igc_tx_mac_len(skb);
 	if (unlikely(mac_hdr_len > IGC_MAX_MAC_HDR_LEN))
 		return features & ~(NETIF_F_HW_CSUM |
 				    NETIF_F_SCTP_CRC |
@@ -5548,7 +5563,7 @@ igc_features_check(struct sk_buff *skb, struct net_device *dev,
 				    NETIF_F_TSO |
 				    NETIF_F_TSO6);
 
-	network_hdr_len = skb_checksum_start(skb) - skb_network_header(skb);
+	network_hdr_len = skb_checksum_start_offset(skb) - mac_hdr_len;
 	if (unlikely(network_hdr_len >  IGC_MAX_NETWORK_HDR_LEN))
 		return features & ~(NETIF_F_HW_CSUM |
 				    NETIF_F_SCTP_CRC |
@@ -7222,7 +7237,8 @@ static int igc_probe(struct pci_dev *pdev,
 				  NETIF_F_GSO_IPXIP4 | \
 				  NETIF_F_GSO_IPXIP6 | \
 				  NETIF_F_GSO_UDP_TUNNEL | \
-				  NETIF_F_GSO_UDP_TUNNEL_CSUM)
+				  NETIF_F_GSO_UDP_TUNNEL_CSUM | \
+				  NETIF_F_GSO_PPPOE)
 
 	netdev->gso_partial_features = IGC_GSO_PARTIAL_FEATURES;
 	netdev->features |= NETIF_F_GSO_PARTIAL | IGC_GSO_PARTIAL_FEATURES;
